@@ -1031,7 +1031,7 @@ class StockAnalysisPipeline:
                 # 反而不会提示。
                 news_result_count = 0
 
-                # 使用多维度搜索（最多5次搜索）
+                # 使用多维度搜索（最多2次搜索：最新消息 + 研报分析，每个搜索源各1次）
                 # 指数目标：查询 subject 仅用注册表中文名称，不把 canonical code /
                 # 六码机器码带入查询（Story 1.5 V7）。
                 if _is_current_stock_cancelled():
@@ -1039,7 +1039,7 @@ class StockAnalysisPipeline:
                 intel_results = self.search_service.search_comprehensive_intel(
                     stock_code=("" if is_index else code),
                     stock_name=stock_name,
-                    max_searches=5
+                    max_searches=2
                 )
                 if _is_current_stock_cancelled():
                     return None

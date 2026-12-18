@@ -4397,6 +4397,18 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                     )
                 ):
                     call_kwargs["max_tokens"] = default_max_tokens
+                # LLM_DEEPSEEK_THINKING=disabled: DeepSeek models think by default and the
+                # chain-of-thought shares the max_tokens budget, which can leave the JSON
+                # report truncated or empty. Disable thinking for report generation.
+                if (
+                    "deepseek" in str(model).lower()
+                    and (os.getenv("LLM_DEEPSEEK_THINKING") or "").strip().lower()
+                    in {"disabled", "off", "false", "none", "0"}
+                ):
+                    _extra_body = dict(call_kwargs.get("extra_body") or {})
+                    _extra_body["thinking"] = {"type": "disabled"}
+                    call_kwargs["extra_body"] = _extra_body
+                    call_kwargs.pop("reasoning_effort", None)
                 call_kwargs = apply_litellm_generation_params(
                     call_kwargs,
                     model,

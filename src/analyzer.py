@@ -16,6 +16,7 @@ import json
 import logging
 import math
 import re
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Optional, Dict, Any, Iterator, List, Tuple, Callable, Union
@@ -4969,31 +4970,51 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
             current_prompt = prompt
             retry_count = 0
             max_retries = config.report_integrity_retry if config.report_integrity_enabled else 0
+            try:
+                transient_retry_max = max(0, int(os.getenv("LLM_TRANSIENT_RETRY", "0") or 0))
+            except ValueError:
+                transient_retry_max = 0
 
             while True:
                 start_time = time.time()
                 with _usage_recording_scope("analysis", stock_code=code) as usage_scope:
-                    try:
-                        response_text, model_used, llm_usage = self._call_litellm(
-                            current_prompt,
-                            generation_config,
-                            system_prompt=system_prompt,
-                            stream=True,
-                            stream_progress_callback=stream_progress_callback,
-                            response_validator=self._validate_json_response,
-                            audit_context=legacy_audit_context,
-                        )
-                    except _AllModelsFailedError as exc:
-                        if exc.last_response_text is not None:
-                            logger.warning(
-                                "[LLM JSON] %s(%s): all models returned invalid JSON, using text fallback",
-                                log_name,
-                                code,
+                    transient_attempt = 0
+                    while True:
+                        try:
+                            response_text, model_used, llm_usage = self._call_litellm(
+                                current_prompt,
+                                generation_config,
+                                system_prompt=system_prompt,
+                                stream=True,
+                                stream_progress_callback=stream_progress_callback,
+                                response_validator=self._validate_json_response,
+                                audit_context=legacy_audit_context,
                             )
-                            response_text = exc.last_response_text
-                            model_used = exc.last_model
-                            llm_usage = exc.last_usage
-                        else:
+                            break
+                        except _AllModelsFailedError as exc:
+                            # LLM_TRANSIENT_RETRY: re-call the same model(s) when the provider
+                            # returns an empty or truncated (invalid JSON) response.
+                            if transient_attempt < transient_retry_max:
+                                transient_attempt += 1
+                                logger.warning(
+                                    "[LLM Retry] %s(%s): empty or invalid response, transient retry %d/%d",
+                                    log_name,
+                                    code,
+                                    transient_attempt,
+                                    transient_retry_max,
+                                )
+                                time.sleep(min(30, 5 * transient_attempt))
+                                continue
+                            if exc.last_response_text is not None:
+                                logger.warning(
+                                    "[LLM JSON] %s(%s): all models returned invalid JSON, using text fallback",
+                                    log_name,
+                                    code,
+                                )
+                                response_text = exc.last_response_text
+                                model_used = exc.last_model
+                                llm_usage = exc.last_usage
+                                break
                             if usage_scope.persisted_count == 0 and exc.last_usage:
                                 usage_scope.record(exc.last_usage, exc.last_model or model_name)
                             raise

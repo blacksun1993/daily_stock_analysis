@@ -7,6 +7,7 @@ Telegram 发送提醒服务
 2. 通过 Telegram Bot API 发送 图片消息
 """
 import logging
+import os
 from typing import Any, Optional
 import requests
 import time
@@ -28,6 +29,41 @@ from src.services.telegram_html_renderer import (
 
 logger = logging.getLogger(__name__)
 
+_TELEGRAM_MAX_UTF16 = 4096
+_ZH_CONVERTERS: dict = {}
+
+
+def _get_zh_converter(profile: str):
+    """Return a cached OpenCC converter, or None when OpenCC is unavailable."""
+    if profile not in _ZH_CONVERTERS:
+        try:
+            import opencc  # opencc-python-reimplemented
+
+            _ZH_CONVERTERS[profile] = opencc.OpenCC(profile)
+        except Exception as exc:  # pragma: no cover - optional dependency
+            logger.warning("OpenCC unavailable, sending Simplified Chinese: %s", exc)
+            _ZH_CONVERTERS[profile] = None
+    return _ZH_CONVERTERS[profile]
+
+
+def to_traditional_chinese(text: Optional[str]) -> Optional[str]:
+    """Convert Simplified Chinese to Taiwan Traditional Chinese.
+
+    Prefers phrase-level conversion (s2twp, e.g. 内存 -> 記憶體); falls back to
+    character-level conversion (s2tw) when phrase conversion would push the
+    message over Telegram's 4096 UTF-16 limit.
+    """
+    if not text:
+        return text
+    phrase = _get_zh_converter("s2twp")
+    if phrase is None:
+        return text
+    converted = phrase.convert(text)
+    if utf16_len(converted) <= _TELEGRAM_MAX_UTF16 or utf16_len(text) > _TELEGRAM_MAX_UTF16:
+        return converted
+    char_level = _get_zh_converter("s2tw")
+    return char_level.convert(text) if char_level is not None else converted
+
 
 class TelegramSender:
 
@@ -42,6 +78,10 @@ class TelegramSender:
             'bot_token': getattr(config, 'telegram_bot_token', None),
             'chat_id': getattr(config, 'telegram_chat_id', None),
             'message_thread_id': getattr(config, 'telegram_message_thread_id', None),
+        }
+        # REPORT_ZH_VARIANT=tw: convert outgoing Telegram text to Taiwan Traditional Chinese.
+        self._zh_traditional = (os.getenv("REPORT_ZH_VARIANT") or "").strip().lower() in {
+            "tw", "zh-tw", "zh_tw", "traditional", "hant", "zh-hant",
         }
 
     def _is_telegram_configured(self) -> bool:
@@ -169,6 +209,10 @@ class TelegramSender:
         plain_fallback_text: Optional[str] = None,
     ) -> bool:
         """Send a single Telegram message with exponential backoff retry (Fixes #287)"""
+        if getattr(self, "_zh_traditional", False):
+            text = to_traditional_chinese(text)
+            if plain_fallback_text is not None:
+                plain_fallback_text = to_traditional_chinese(plain_fallback_text)
         # Convert Markdown to Telegram-compatible format unless pre-formatted or HTML mode
         telegram_text = (
             text

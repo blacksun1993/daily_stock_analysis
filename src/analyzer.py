@@ -4280,7 +4280,13 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
             generation_config.get('max_output_tokens')
             or generation_config.get('max_tokens')
         )
-        default_max_tokens = explicit_max_tokens or 8192
+        # LLM_ANALYSIS_MAX_TOKENS overrides the 8192 default output budget
+        # (thinking tokens share this budget on DeepSeek).
+        try:
+            _env_max_tokens = int(os.getenv("LLM_ANALYSIS_MAX_TOKENS", "0") or 0)
+        except ValueError:
+            _env_max_tokens = 0
+        default_max_tokens = explicit_max_tokens or (_env_max_tokens if _env_max_tokens > 0 else 8192)
         requested_temperature = generation_config.get('temperature', 0.7)
         requested_timeout = generation_config.get("timeout")
 
@@ -4400,15 +4406,20 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                 # LLM_DEEPSEEK_THINKING=disabled: DeepSeek models think by default and the
                 # chain-of-thought shares the max_tokens budget, which can leave the JSON
                 # report truncated or empty. Disable thinking for report generation.
-                if (
-                    "deepseek" in str(model).lower()
-                    and (os.getenv("LLM_DEEPSEEK_THINKING") or "").strip().lower()
-                    in {"disabled", "off", "false", "none", "0"}
-                ):
+                # LLM_DEEPSEEK_THINKING=low/high/max enables thinking with that effort.
+                _ds_thinking = (os.getenv("LLM_DEEPSEEK_THINKING") or "").strip().lower()
+                if "deepseek" in str(model).lower() and _ds_thinking:
                     _extra_body = dict(call_kwargs.get("extra_body") or {})
-                    _extra_body["thinking"] = {"type": "disabled"}
-                    call_kwargs["extra_body"] = _extra_body
-                    call_kwargs.pop("reasoning_effort", None)
+                    if _ds_thinking in {"disabled", "off", "false", "none", "0"}:
+                        _extra_body["thinking"] = {"type": "disabled"}
+                        _extra_body.pop("reasoning_effort", None)
+                        call_kwargs["extra_body"] = _extra_body
+                        call_kwargs.pop("reasoning_effort", None)
+                    elif _ds_thinking in {"low", "high", "max"}:
+                        _extra_body["thinking"] = {"type": "enabled"}
+                        _extra_body["reasoning_effort"] = _ds_thinking
+                        call_kwargs["extra_body"] = _extra_body
+                        call_kwargs.pop("reasoning_effort", None)
                 call_kwargs = apply_litellm_generation_params(
                     call_kwargs,
                     model,
